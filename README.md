@@ -1,4 +1,30 @@
-# Welcome to your Expo app 👋
+# 99久久
+
+## 在电脑上联调账号注册和登录
+
+先启动 Docker，再在第一个终端启动本地账号服务。脚本会启动 MySQL、执行账号迁移并运行客户端所需的 Go 进程。
+
+```bash
+cd ~/Desktop/dating-backend/dating-platform
+make dev-account
+```
+
+在第二个终端启动客户端。首次拉取项目后先运行 `npm install`。
+
+```bash
+cd ~/Desktop/dating-app
+npm run web
+```
+
+打开 Expo 显示的本机网址，点击「去注册」。注册成功后会进入发现页，在「我的」里可以查看登录账号并退出。浏览器刷新会恢复当前标签页的会话。资料、发现、匹配和聊天目前使用按账号隔离的本地演示数据。新账号从默认资料开始，接入前匿名使用时保存的内容保留在原本的本机存储中。
+
+| 测试环境 | 账号接口地址 |
+| --- | --- |
+| 电脑浏览器 | Expo 开发服务器将账号请求转发到 `http://127.0.0.1:18080`。如果后端改到 18090 端口，用 `DATING_DEV_API_URL=http://127.0.0.1:18090 npm run web` 启动客户端。 |
+| iOS 模拟器 / Android Studio 模拟器 | 分别默认连接 `http://127.0.0.1:18080` 和 `http://10.0.2.2:18080`。 |
+| 手机真机 | 启动 Expo 前，将 `EXPO_PUBLIC_API_URL` 设为手机可访问的账号 API 地址，例如测试环境的 HTTPS 域名。 |
+
+发布原生客户端时，请在构建环境设置 `EXPO_PUBLIC_API_URL` 为 HTTPS 接口地址。Web 静态部署时，可由站点服务器将 `/v1/account/` 转发给后端。若 Web 直接访问单独的 API 域名，需为站点来源及 `Content-Type`、`Idempotency-Key` 请求头配置跨域访问。
 
 This is an [Expo](https://expo.dev) project created with [`create-expo-app`](https://www.npmjs.com/package/create-expo-app).
 
