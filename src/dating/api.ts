@@ -14,7 +14,9 @@ export type PublicProfile = {
 
 export type ChatMessage = {
   messageId: string;
+  conversationId: string;
   senderUserId: string;
+  clientMessageId?: string;
   sequence: string;
   content: { text?: string; image?: { objectKey: string } };
   acceptedAt: string;
@@ -26,6 +28,8 @@ export type ConversationSummary = {
   latestMessage?: ChatMessage;
   latestSequence?: string;
   readSequence?: string;
+  peerDeliveredSequence?: string;
+  peerReadSequence?: string;
 };
 
 type Match = {
@@ -158,13 +162,6 @@ export function listMessages(session: Session, conversationId: string, afterSequ
   return request<{ messages?: ChatMessage[]; hasMore?: boolean }>(
     session, '/v1/inbox/messages', { conversationId, afterSequence, limit },
   );
-}
-
-export async function sendText(session: Session, conversationId: string, text: string, clientMessageId: string) {
-  const result = await request<{ acceptedMessage: ChatMessage }>(
-    session, '/v1/messages/send', { conversationId, clientMessageId, content: { text } }, clientMessageId,
-  );
-  return result.acceptedMessage;
 }
 
 export function markRead(session: Session, conversationId: string, readSequence: string, key: string) {

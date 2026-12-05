@@ -27,12 +27,13 @@ import {
   verificationItems,
   type CompletenessModule,
 } from '@/dating/completeness';
-import { type Gender, type MarriedStatus, type Profile, type Prompt, type VerificationId } from '@/dating/data';
-import { Avatar, Icon, useColors, useThemedStyles, type Palette } from '@/dating/design';
+import { type MarriedStatus, type Profile, type Prompt, type VerificationId } from '@/dating/data';
+import { Avatar, Icon, SocialPageBackground, ui, useColors, useThemedStyles, type Palette } from '@/dating/design';
+import { useAccountGender } from '@/auth/gender';
 import { useDating } from '@/dating/state';
 import { AccountError } from '@/auth/api';
 import { useAuth } from '@/auth/session';
-import { apiMessage, getProfile, updateProfile, type ProfileInput } from '@/dating/api';
+import { apiMessage, getProfile, listConversations, listLikes, updateProfile, type ProfileInput } from '@/dating/api';
 import { useFocusedLoad } from '@/dating/use-focused-load';
 
 type Draft = {
@@ -51,7 +52,6 @@ type Draft = {
   prompts: Prompt[];
   wechatEnabled: boolean;
   wechat: string;
-  gender: Gender;
 };
 
 const goals = ['认真恋爱', '以结婚为目的', '先认识看看'];
@@ -74,7 +74,6 @@ function draftFromProfile(profile: Profile): Draft {
     prompts: current.prompts ?? [],
     wechatEnabled: Boolean(current.wechat),
     wechat: current.wechat ?? '',
-    gender: current.gender,
   };
 }
 
@@ -94,7 +93,6 @@ function profileFromDraft(draft: Draft): Profile {
     verifications: draft.verifications,
     prompts: draft.prompts,
     wechat: draft.wechatEnabled ? draft.wechat.trim() : '',
-    gender: draft.gender,
   });
 }
 
@@ -103,9 +101,12 @@ export default function ProfileScreen() {
   const styles = useThemedStyles(createStyles);
   const { profile, ready, saveProfile } = useDating();
   const { session, signOut } = useAuth();
+  const { gender } = useAccountGender();
   const [signingOut, setSigningOut] = useState(false);
   const [signOutError, setSignOutError] = useState('');
   const [draft, setDraft] = useState<Draft | null>(null);
+  const [showScore, setShowScore] = useState(false);
+  const [showProfile, setShowProfile] = useState(false);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const pendingSave = useRef<{ body: string; key: string; version: string; input: ProfileInput } | null>(null);
@@ -135,11 +136,6 @@ export default function ProfileScreen() {
     Keyboard.dismiss();
     setDraft(null);
     setError('');
-  }
-
-  function chooseGender(gender: Gender) {
-    saveProfile({ ...profile, gender });
-    if (draft) updateDraft({ gender });
   }
 
   function updateDraft(patch: Partial<Draft>) {
@@ -244,41 +240,23 @@ export default function ProfileScreen() {
     bio: remote.bio ?? '',
     interests: remote.interests ?? [],
   } : profile;
-  const score = profileCompleteness(draft ? profileFromDraft(draft) : displayedProfile);
+  const summary = normalizeProfile(displayedProfile);
+  const score = profileCompleteness(draft ? profileFromDraft(draft) : summary);
 
   return (
     <SafeAreaView edges={['top']} style={styles.screen}>
+      <SocialPageBackground />
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={styles.fill}>
-        <View style={styles.header}>
-          <Text accessibilityRole="header" style={styles.title}>{draft ? '编辑资料' : '我的'}</Text>
-          {ready && (
+        {draft && (
+          <View style={styles.header}>
+            <Text accessibilityRole="header" style={styles.title}>编辑资料</Text>
             <Pressable
               accessibilityRole="button"
               disabled={saving}
-              onPress={draft ? finishEditing : startEditing}
+              onPress={finishEditing}
               style={({ pressed }) => [styles.headerButton, pressed && styles.pressed]}>
-              {!draft && <Icon name="edit" color={colors.accent} size={16} />}
-              <Text style={styles.headerButtonText}>{draft ? '取消' : '编辑资料'}</Text>
+              <Text style={styles.headerButtonText}>取消</Text>
             </Pressable>
-          )}
-        </View>
-        {ready && (
-          <View style={styles.genderRow}>
-            <Text style={styles.genderLabel}>配色</Text>
-            {(['女', '男'] as const).map((gender) => {
-              const selected = (draft?.gender ?? profile.gender) === gender;
-              return (
-                <Pressable
-                  key={gender}
-                  accessibilityRole="button"
-                  accessibilityLabel={gender === '女' ? '女性粉色' : '男性蓝色'}
-                  accessibilityState={{ selected }}
-                  onPress={() => chooseGender(gender)}
-                  style={[styles.chip, selected && styles.chipSelected]}>
-                  <Text style={[styles.chipText, selected && styles.chipTextSelected]}>{gender}</Text>
-                </Pressable>
-              );
-            })}
           </View>
         )}
 
@@ -287,11 +265,10 @@ export default function ProfileScreen() {
             <ActivityIndicator accessibilityLabel="正在读取资料" color={colors.accent} />
           </View>
         ) : (
-          <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-            {!draft && <LikesLinks />}
-            <ScoreCard score={score} />
+          <ScrollView contentContainerStyle={[styles.content, !draft && styles.overview]} keyboardShouldPersistTaps="handled">
             {draft ? (
               <View style={styles.form}>
+                <ScoreCard score={score} />
                 <Field label="昵称" value={draft.name} onChangeText={(name) => updateDraft({ name })} maxLength={24} />
                 <Section title="照片" detail={`${draft.photos.length}/${photoLimit}`}>
                   <View style={styles.photoGrid}>
@@ -448,25 +425,33 @@ export default function ProfileScreen() {
               </View>
             ) : (
               <>
-                <ProfileSummary profile={normalizeProfile(displayedProfile)} />
+                <ProfileIdentity profile={summary} percent={score.percent} onEdit={startEditing} />
+                <ProfileMetrics />
                 {publicProfile.data === null ? (
-                  <Text style={styles.error}>编辑并保存公开资料后，其他用户可以找到你。</Text>
+                  <Text style={styles.visibilityNote}>保存公开资料后，其他用户可以找到你。</Text>
                 ) : null}
-                <View style={styles.sectionCard}>
-                  <View style={styles.accountRow}>
-                    <View style={styles.identityText}>
-                      <Text style={styles.fieldLabel}>当前账号</Text>
-                      <Text selectable style={styles.body}>{session?.username}</Text>
-                    </View>
-                    <Pressable
-                      accessibilityRole="button"
-                      disabled={signingOut}
-                      onPress={logout}
-                      style={({ pressed }) => [styles.headerButton, pressed && styles.pressed]}>
-                      <Text style={styles.headerButtonText}>退出登录</Text>
-                    </Pressable>
+                <View style={styles.group}>
+                  <ProfileRow icon="profile" label="个人资料" expanded={showProfile} onPress={() => setShowProfile(!showProfile)} />
+                  {showProfile && <ProfileSummary profile={summary} />}
+                  <View style={styles.divider} />
+                  <ProfileRow icon="edit" label="资料完善度" detail={`${score.percent}%`} expanded={showScore} onPress={() => setShowScore(!showScore)} />
+                  {showScore && <View style={styles.expandedScore}><ScoreCard score={score} embedded /></View>}
+                </View>
+                <View style={styles.group}>
+                  <View style={styles.settingsRow}>
+                    <View style={styles.rowIcon}><Icon name="profile" size={20} /></View>
+                    <Text style={styles.rowLabel}>当前账号</Text>
+                    <Text numberOfLines={1} selectable style={styles.accountName}>{session?.username}</Text>
                   </View>
-                  {signOutError ? <Text role="alert" style={styles.error}>{signOutError}</Text> : null}
+                  <View style={styles.divider} />
+                  <View style={styles.settingsRow}>
+                    <View style={styles.rowIcon}><Icon name="profile" size={20} /></View>
+                    <Text style={styles.rowLabel}>性别</Text>
+                    <Text style={styles.accountName}>{gender}</Text>
+                  </View>
+                  <View style={styles.divider} />
+                  <ProfileRow icon="back" label={signingOut ? '正在退出…' : '退出登录'} onPress={logout} disabled={signingOut} />
+                  {signOutError ? <Text role="alert" style={[styles.error, styles.visibilityNote]}>{signOutError}</Text> : null}
                 </View>
               </>
             )}
@@ -477,37 +462,123 @@ export default function ProfileScreen() {
   );
 }
 
-function LikesLinks() {
+function ProfileIdentity({ profile, percent, onEdit }: { profile: Profile; percent: number; onEdit: () => void }) {
   const colors = useColors();
   const styles = useThemedStyles(createStyles);
+  const details = [profile.age > 0 ? `${profile.age} 岁` : '', profile.city, profile.hometown && `${profile.hometown}人`, profile.occupation].filter(Boolean).join(' · ');
   return (
-    <View style={styles.likesRow}>
-      <Link href={{ pathname: '/likes/[direction]', params: { direction: 'outgoing' } }} asChild>
-        <Pressable accessibilityRole="link" style={({ pressed }) => [styles.likesLink, pressed && styles.pressed]}>
-          <View style={styles.likesIcon}><Icon name="heart" color={colors.accent} size={19} /></View>
-          <Text style={styles.likesLabel}>我的喜欢</Text>
-          <Icon name="chevron" color={colors.muted} size={16} />
+    <View style={styles.identity}>
+      <View style={styles.avatarWrap}>
+        <View style={styles.avatarRing}>
+          {profile.photos?.[0] ? (
+            <Image source={{ uri: profile.photos[0] }} contentFit="cover" style={styles.avatar} accessibilityLabel="个人照片" />
+          ) : (
+            <Avatar person={{ name: profile.name || '我' }} size={68} />
+          )}
+        </View>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`编辑资料，完善度 ${percent}%`}
+          onPress={onEdit}
+          style={({ pressed }) => [styles.percentBadge, pressed && styles.pressed]}>
+          <Icon name="edit" color={colors.accent} size={12} />
+          <Text style={styles.percentText}>{percent}%</Text>
         </Pressable>
-      </Link>
-      <Link href={{ pathname: '/likes/[direction]', params: { direction: 'incoming' } }} asChild>
-        <Pressable accessibilityRole="link" style={({ pressed }) => [styles.likesLink, pressed && styles.pressed]}>
-          <View style={styles.likesIcon}><Icon name="match" color={colors.accent} size={20} /></View>
-          <Text style={styles.likesLabel}>喜欢我的人</Text>
-          <Icon name="chevron" color={colors.muted} size={16} />
-        </Pressable>
-      </Link>
+      </View>
+      <View style={styles.identityText}>
+        <Text accessibilityRole="header" style={styles.name} numberOfLines={2}>{profile.name || '未设置昵称'}</Text>
+        {details ? <Text style={styles.subtitle} numberOfLines={2}>{details}</Text> : null}
+      </View>
+      <Pressable
+        accessibilityRole="button"
+        onPress={onEdit}
+        style={({ pressed }) => [styles.editButton, pressed && styles.pressed]}>
+        <Text style={styles.editLabel}>编辑资料</Text>
+        <Icon name="chevron" color={colors.muted} size={15} />
+      </Pressable>
     </View>
   );
 }
 
-function ScoreCard({ score }: { score: ReturnType<typeof profileCompleteness> }) {
+function ProfileMetrics() {
+  const styles = useThemedStyles(createStyles);
+  const { session } = useAuth();
+  const getCounts = useCallback(async () => {
+    if (!session) return null;
+    const [outgoing, incoming, inbox] = await Promise.all([
+      listLikes(session, 'outgoing'),
+      listLikes(session, 'incoming'),
+      listConversations(session),
+    ]);
+    return [
+      `${outgoing.likes?.length ?? 0}${outgoing.nextCursor ? '+' : ''}`,
+      `${incoming.likes?.length ?? 0}${incoming.nextCursor ? '+' : ''}`,
+      `${inbox.conversations?.length ?? 0}${inbox.nextCursor ? '+' : ''}`,
+    ];
+  }, [session]);
+  const { data, error, refresh } = useFocusedLoad(getCounts);
+  const metrics = [
+    { label: '我心动的', href: { pathname: '/likes/[direction]', params: { direction: 'outgoing' } } },
+    { label: '心动我的', href: { pathname: '/likes/[direction]', params: { direction: 'incoming' } } },
+    { label: '会话', href: '/messages' },
+  ] as const;
+
+  return (
+    <View>
+      <View style={styles.metrics}>
+        {metrics.map(({ label, href }, index) => (
+          <Link key={label} href={href} asChild>
+            <Pressable accessibilityRole="link" style={styles.metric}>
+              <Text style={styles.metricValue}>{data?.[index] ?? '—'}</Text>
+              <Text style={styles.metricLabel}>{label}</Text>
+            </Pressable>
+          </Link>
+        ))}
+      </View>
+      {error && !data ? (
+        <Pressable accessibilityRole="button" onPress={refresh} style={styles.metricRetry}>
+          <Text style={styles.error}>数量加载失败，点击重试</Text>
+        </Pressable>
+      ) : null}
+    </View>
+  );
+}
+
+function ProfileRow({ icon, label, detail, expanded, onPress, disabled }: {
+  icon: 'profile' | 'edit' | 'back';
+  label: string;
+  detail?: string;
+  expanded?: boolean;
+  onPress: () => void;
+  disabled?: boolean;
+}) {
+  const colors = useColors();
   const styles = useThemedStyles(createStyles);
   return (
-    <View style={styles.scoreCard}>
-      <View style={styles.scoreHeader}>
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ expanded, disabled }}
+      disabled={disabled}
+      onPress={onPress}
+      style={({ pressed }) => [styles.settingsRow, pressed && styles.pressed]}>
+      <View style={styles.rowIcon}><Icon name={icon} size={20} /></View>
+      <Text style={styles.rowLabel}>{label}</Text>
+      {detail ? <Text style={styles.rowDetail}>{detail}</Text> : null}
+      {expanded !== undefined && (
+        <View style={expanded && styles.openChevron}><Icon name="chevron" color={colors.muted} size={17} /></View>
+      )}
+    </Pressable>
+  );
+}
+
+function ScoreCard({ score, embedded = false }: { score: ReturnType<typeof profileCompleteness>; embedded?: boolean }) {
+  const styles = useThemedStyles(createStyles);
+  return (
+    <View style={embedded ? styles.scoreInsideGroup : styles.scoreCard}>
+      {!embedded && <View style={styles.scoreHeader}>
         <Text style={styles.sectionTitle}>完善度</Text>
         <Text style={styles.scorePercent}>{score.percent}%</Text>
-      </View>
+      </View>}
       <View style={styles.track}>
         <View style={[styles.scoreFill, { width: `${score.percent}%` }]} />
       </View>
@@ -544,29 +615,12 @@ function Section({ title, detail, children }: { title: string; detail?: string; 
 }
 
 function ProfileSummary({ profile }: { profile: Profile }) {
-  const colors = useColors();
   const styles = useThemedStyles(createStyles);
   const verified = verificationItems.filter((item) => profile.verifications?.[item.id]).map((item) => item.label);
   const prompts = (profile.prompts ?? []).filter((prompt) => prompt.question.trim() && prompt.answer.trim());
   const showMore = Boolean(profile.married || profile.goal || verified.length || prompts.length || profile.wechat);
   return (
     <View style={styles.profileCard}>
-      <View style={styles.identity}>
-        {profile.photos?.[0] ? (
-          <Image source={{ uri: profile.photos[0] }} contentFit="cover" style={styles.avatar} accessibilityLabel="个人照片" />
-        ) : (
-          <Avatar person={{ ...profile, name: profile.name || '我' }} size={80} />
-        )}
-        <View style={styles.identityText}>
-          <Text style={styles.name}>
-            {profile.name || '未设置昵称'}{profile.age > 0 ? <Text style={styles.age}> {profile.age} 岁</Text> : null}
-          </Text>
-          <View style={styles.location}>
-            <Icon name="pin" color={colors.muted} size={16} />
-            <Text style={styles.subtitle}>{[profile.city, profile.hometown && `${profile.hometown}人`, profile.occupation].filter(Boolean).join(' · ')}</Text>
-          </View>
-        </View>
-      </View>
       <View style={styles.section}>
         <Text accessibilityRole="header" style={styles.sectionTitle}>关于我</Text>
         <Text style={styles.body}>{profile.bio || '还没有写自我介绍。'}</Text>
@@ -624,16 +678,14 @@ function createStyles(colors: Palette) {
   screen: { flex: 1, backgroundColor: colors.background },
   fill: { flex: 1 },
   header: {
-    minHeight: 74,
-    paddingHorizontal: 22,
+    minHeight: ui.headerHeight,
+    paddingHorizontal: ui.gutter,
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
     gap: 12,
   },
-  title: { color: colors.ink, fontSize: 28, fontWeight: '600', flexShrink: 1 },
-  genderRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 22, paddingBottom: 8 },
-  genderLabel: { color: colors.muted, fontSize: 13, marginRight: 4 },
+  title: { color: colors.ink, fontSize: ui.headingSize, lineHeight: ui.headingLine, fontWeight: '700', flexShrink: 1 },
   headerButton: {
     minHeight: 44,
     flexDirection: 'row',
@@ -649,18 +701,46 @@ function createStyles(colors: Palette) {
   headerButtonText: { color: colors.accent, fontSize: 14, fontWeight: '600' },
   pressed: { opacity: 0.72 },
   loading: { flex: 1, justifyContent: 'center', alignItems: 'center' },
-  content: { paddingHorizontal: 22, paddingTop: 4, paddingBottom: 28, gap: 14 },
-  likesRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
-  likesLink: {
-    flex: 1, minWidth: 148, minHeight: 62, borderRadius: 20, borderWidth: 1,
-    borderColor: colors.line, backgroundColor: colors.surface, paddingHorizontal: 10,
-    flexDirection: 'row', alignItems: 'center', gap: 6,
+  content: { paddingHorizontal: ui.gutter, paddingTop: 4, paddingBottom: 28, gap: 14 },
+  overview: { paddingTop: 28, gap: 12 },
+  identity: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 9, paddingBottom: 5 },
+  avatarWrap: { alignItems: 'center', width: 78, alignSelf: 'flex-start' },
+  avatarRing: { padding: 3, borderRadius: 40, borderWidth: 2, borderColor: colors.frame },
+  avatar: { width: 68, height: 68, borderRadius: 34 },
+  percentBadge: {
+    marginTop: -12, borderRadius: 13, backgroundColor: colors.surface, paddingHorizontal: 7,
+    minHeight: 25, flexDirection: 'row', gap: 3, alignItems: 'center', justifyContent: 'center',
+    borderWidth: 1, borderColor: colors.line,
   },
-  likesIcon: {
-    width: 32, height: 32, borderRadius: 16, backgroundColor: colors.accentSoft,
-    justifyContent: 'center', alignItems: 'center',
+  percentText: { color: colors.accent, fontSize: 13, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  identityText: { flex: 1, minWidth: 0, gap: 5, paddingBottom: 6 },
+  name: { color: colors.ink, fontSize: 21, lineHeight: 27, fontWeight: '800' },
+  subtitle: { color: colors.muted, fontSize: 13, lineHeight: 19 },
+  editButton: {
+    flexDirection: 'row', alignItems: 'center', gap: 3, minHeight: 44, paddingLeft: 2,
   },
-  likesLabel: { color: colors.ink, fontSize: 14, fontWeight: '600', flex: 1 },
+  editLabel: { color: colors.muted, fontSize: 13, fontWeight: '600' },
+  metrics: { flexDirection: 'row', alignItems: 'stretch', marginHorizontal: 2, marginVertical: 3 },
+  metric: { flex: 1, alignItems: 'center', justifyContent: 'center', minHeight: 69, gap: 4 },
+  metricValue: { color: colors.ink, fontSize: 26, lineHeight: 31, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  metricLabel: { color: colors.muted, fontSize: 13, lineHeight: 18 },
+  metricRetry: { minHeight: 42, alignItems: 'center', justifyContent: 'center' },
+  visibilityNote: { color: colors.muted, fontSize: 13, lineHeight: 20, paddingHorizontal: 16, paddingBottom: 3 },
+  group: {
+    backgroundColor: colors.surface, borderRadius: ui.cardRadius, borderWidth: 1,
+    borderColor: colors.line, overflow: 'hidden',
+  },
+  settingsRow: {
+    minHeight: 59, flexDirection: 'row', alignItems: 'center', gap: 12,
+    paddingVertical: 7, paddingHorizontal: 16,
+  },
+  rowIcon: { width: 24, alignItems: 'center', justifyContent: 'center' },
+  rowLabel: { flex: 1, color: colors.ink, fontSize: 15, lineHeight: 21, fontWeight: '600' },
+  rowDetail: { color: colors.accent, fontSize: 13, fontWeight: '700' },
+  accountName: { color: colors.muted, fontSize: 13, flexShrink: 1, maxWidth: '46%' },
+  divider: { height: StyleSheet.hairlineWidth, marginLeft: 51, marginRight: 16, backgroundColor: colors.line },
+  openChevron: { transform: [{ rotate: '90deg' }] },
+  expandedScore: { paddingHorizontal: 16, paddingBottom: 16 },
   scoreCard: {
     ...colors.cardShadow,
     backgroundColor: colors.surface,
@@ -671,6 +751,7 @@ function createStyles(colors: Palette) {
     gap: 8,
   },
   scoreHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  scoreInsideGroup: { gap: 8 },
   scorePercent: { color: colors.accent, fontSize: 22, fontWeight: '700' },
   track: { height: 8, borderRadius: 4, backgroundColor: colors.subtle, overflow: 'hidden' },
   scoreFill: { height: 8, borderRadius: 4, backgroundColor: colors.accent },
@@ -707,7 +788,7 @@ function createStyles(colors: Palette) {
     backgroundColor: colors.ink,
   },
   tagRow: { flexDirection: 'row', gap: 8, alignItems: 'center' },
-  tagInput: { flex: 1 },
+  tagInput: { flex: 1, minWidth: 0 },
   addButton: {
     minHeight: 48,
     paddingHorizontal: 14,
@@ -745,23 +826,8 @@ function createStyles(colors: Palette) {
   chipText: { color: colors.ink, fontSize: 14 },
   chipTextSelected: { color: colors.white, fontWeight: '700' },
   prompt: { gap: 10 },
-  profileCard: {
-    ...colors.cardShadow,
-    backgroundColor: colors.surface,
-    borderRadius: 28,
-    borderWidth: 1,
-    borderColor: colors.line,
-    padding: 20,
-    gap: 20,
-  },
-  identity: { flexDirection: 'row', alignItems: 'center', gap: 14 },
-  avatar: { width: 80, height: 80, borderRadius: 40 },
-  identityText: { flex: 1, gap: 5 },
-  name: { color: colors.ink, fontSize: 24, fontWeight: '700' },
-  age: { color: colors.muted, fontSize: 16, fontWeight: '500' },
-  location: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  subtitle: { flexShrink: 1, color: colors.muted, fontSize: 14, lineHeight: 21 },
-  section: { borderTopWidth: 1, borderColor: colors.line, paddingTop: 18, gap: 9 },
+  profileCard: { paddingHorizontal: 16, paddingBottom: 16, gap: 15 },
+  section: { borderTopWidth: StyleSheet.hairlineWidth, borderColor: colors.line, paddingTop: 12, gap: 7 },
   sectionTitle: { color: colors.ink, fontSize: 16, fontWeight: '700' },
   body: { color: colors.muted, fontSize: 15, lineHeight: 24 },
   tags: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
@@ -776,7 +842,6 @@ function createStyles(colors: Palette) {
   fieldsRow: { flexDirection: 'row', gap: 12 },
   field: { flex: 1, minWidth: 0, gap: 6 },
   narrowField: { flex: 0.5 },
-  accountRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   fieldLabel: { color: colors.ink, fontSize: 14, fontWeight: '600' },
   input: {
     minHeight: 48,

@@ -1,6 +1,6 @@
 import { randomUUID } from 'expo-crypto';
-import { router, useLocalSearchParams } from 'expo-router';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
+import { useCallback, useRef, useState } from 'react';
 import type { ComponentRef } from 'react';
 import {
   ActivityIndicator,
@@ -15,11 +15,14 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { AccountError } from '@/auth/api';
 import { useAuth } from '@/auth/session';
 import type { Session } from '@/auth/storage';
-import { apiMessage, compareSequence, findConversation, listMessages, markRead, messageText, sendText, type ChatMessage } from '@/dating/api';
-import { Avatar, Icon, useColors, useThemedStyles, type Palette } from '@/dating/design';
+import { compareSequence, findConversation, listMessages, markRead, messageText, type ChatMessage } from '@/dating/api';
+import type { ChatConnection } from '@/dating/chat-connection';
+import { useChat } from '@/dating/chat-provider';
+import type { OutgoingMessage } from '@/dating/chat-store';
+import { Avatar, Icon, SocialPageBackground, ui, useColors, useThemedStyles, type Palette } from '@/dating/design';
+import { SocialHeader } from '@/dating/social-header';
 import { useFocusedLoad } from '@/dating/use-focused-load';
 
 function goBack() {
@@ -43,42 +46,47 @@ function formatDay(date: Date) {
 export default function ChatScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const { session } = useAuth();
-  return session && id ? <Chat key={id} id={id} session={session} /> : null;
+  const chat = useChat();
+  return session && id && chat ? <Chat key={id} id={id} session={session} chat={chat} /> : null;
 }
 
-function Chat({ id, session }: { id: string; session: Session }) {
-  const colors = useColors();
+type ChatProps = { id: string; session: Session; chat: ChatConnection };
+
+function Chat({ id, session, chat }: ChatProps) {
   const styles = useThemedStyles(createStyles);
   const find = useCallback(() => findConversation(session, id), [session, id]);
-  const { data: thread } = useFocusedLoad(find);
+  const { data: thread, refresh } = useFocusedLoad(find);
   const peerName = thread?.peer?.displayName;
+
+  useFocusEffect(useCallback(() => chat.subscribe((event) => {
+    if (event.type === 'connected' ||
+        (event.type === 'inbox.changed' && (!event.conversationId || event.conversationId === id))) refresh();
+  }), [chat, id, refresh]));
 
   return (
     <SafeAreaView edges={['top', 'bottom']} style={styles.safeArea}>
+      <SocialPageBackground />
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={styles.screen}>
-        <View style={styles.header}>
-          <Pressable
-            accessibilityLabel="返回"
-            accessibilityRole="button"
-            onPress={goBack}
-            style={({ pressed }) => [styles.back, pressed && styles.pressed]}
-          >
-            <Icon name="back" size={23} color={colors.ink} />
-          </Pressable>
-          {peerName && <Avatar person={{ name: peerName }} size={39} />}
-          <Text accessibilityRole="header" numberOfLines={1} style={styles.headerTitle}>
-            {peerName ?? '聊天'}
-          </Text>
-        </View>
+        <SocialHeader
+          title={peerName ?? '聊天'}
+          leading={peerName ? <Avatar person={{ name: peerName }} size={40} /> : undefined}
+          onBack={goBack}
+        />
 
-        <Conversation id={id} peerName={peerName} session={session} />
+        <Conversation
+          id={id}
+          peerName={peerName}
+          peerDelivered={thread?.peerDeliveredSequence}
+          peerRead={thread?.peerReadSequence}
+          session={session}
+          chat={chat}
+        />
       </KeyboardAvoidingView>
     </SafeAreaView>
   );
 }
 
 type History = { messages: ChatMessage[]; afterSequence: string };
-const emptyHistory: History = { messages: [], afterSequence: '0' };
 
 function mergeHistory(previous: History | undefined, next: History): History {
   const messages = new Map(previous?.messages.map((message) => [message.messageId, message]));
@@ -92,46 +100,83 @@ function mergeHistory(previous: History | undefined, next: History): History {
   };
 }
 
-function Conversation({ id, peerName, session }: { id: string; peerName?: string; session: Session }) {
+function Conversation({ id, peerName, peerDelivered, peerRead, session, chat }: ChatProps & {
+  peerName?: string;
+  peerDelivered?: string;
+  peerRead?: string;
+}) {
   const colors = useColors();
   const styles = useThemedStyles(createStyles);
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState('');
   const sendInFlight = useRef(false);
-  const pendingSend = useRef<{ text: string; key: string } | null>(null);
-  const historyCursor = useRef('0');
+  const [pending, setPending] = useState<OutgoingMessage[]>([]);
+  const [connected, setConnected] = useState(false);
   const readCursor = useRef('0');
   const timeline = useRef<ComponentRef<typeof ScrollView>>(null);
   const load = useCallback(async () => {
-    let afterSequence = historyCursor.current;
-    const messages: ChatMessage[] = [];
-    for (let pageNumber = 0; pageNumber < 10; pageNumber++) {
+    let afterSequence = await chat.store.cursor(id);
+    while (true) {
       const page = await listMessages(session, id, afterSequence);
       const items = page.messages ?? [];
       const last = items.at(-1);
       if (!last) break;
-      messages.push(...items);
+      if (compareSequence(last.sequence, afterSequence) <= 0) break;
+      await chat.store.saveHistory(id, items);
       afterSequence = last.sequence;
       if (!page.hasMore) break;
     }
-    if (compareSequence(afterSequence, readCursor.current) > 0) {
-      try {
-        await markRead(session, id, afterSequence, randomUUID());
-        readCursor.current = afterSequence;
-      } catch {
-        // Keep received messages visible and retry the read cursor on the next poll.
-      }
-    }
-    return { messages, afterSequence };
-  }, [session, id]);
-  const { data, error, refresh, setData } = useFocusedLoad(load, 4_000, mergeHistory);
+    return chat.store.history(id);
+  }, [chat, session, id]);
+  const { data, error, refresh, setData } = useFocusedLoad(load, mergeHistory);
   const messages = data?.messages ?? [];
+  const acceptedIds = new Set(messages.map((message) => message.clientMessageId));
   const canSend = data !== undefined && !sending && draft.trim().length > 0;
 
-  useEffect(() => {
-    if (data) historyCursor.current = data.afterSequence;
-  }, [data]);
+  useFocusEffect(useCallback(() => {
+    let active = true;
+    let outboxVersion = 0;
+    const updateOutbox = () => {
+      const version = ++outboxVersion;
+      void chat.store.outbox().then((entries) => {
+        if (active && version === outboxVersion) setPending(entries.filter((entry) => entry.conversationId === id));
+      }).catch(() => {});
+    };
+    const showMessages = async (incoming: ChatMessage[]) => {
+      const afterSequence = await chat.store.cursor(id);
+      if (active) setData((previous) => mergeHistory(previous, { messages: incoming, afterSequence }));
+    };
+    setConnected(chat.connected);
+    updateOutbox();
+    void chat.store.history(id).then((cached) => {
+      if (active && cached.messages.length) setData((previous) => mergeHistory(previous, cached));
+    }).catch(() => {});
+    const unsubscribe = chat.subscribe((event) => {
+      if (event.type === 'outbox') updateOutbox();
+      if (event.type === 'connected' || event.type === 'disconnected') setConnected(chat.connected);
+      if (event.type === 'connected') refresh();
+      if (event.type === 'message' && event.message.conversationId === id) {
+        void showMessages([event.message]).catch(() => {});
+        if (event.gap) refresh();
+      }
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [chat, id, refresh, setData]));
+
+  const afterSequence = data?.afterSequence ?? '0';
+  useFocusEffect(useCallback(() => {
+    let active = true;
+    if (connected && compareSequence(afterSequence, readCursor.current) > 0) {
+      void markRead(session, id, afterSequence, randomUUID()).then(() => {
+        if (active) readCursor.current = afterSequence;
+      }).catch(() => {});
+    }
+    return () => { active = false; };
+  }, [afterSequence, connected, id, session]));
 
   function scrollToLatest() {
     timeline.current?.scrollToEnd({ animated: false });
@@ -143,17 +188,11 @@ function Conversation({ id, peerName, session }: { id: string; peerName?: string
     sendInFlight.current = true;
     setSending(true);
     setSendError('');
-    if (pendingSend.current?.text !== text) pendingSend.current = { text, key: randomUUID() };
     try {
-      const accepted = await sendText(session, id, text, pendingSend.current.key);
-      setData((previous) => mergeHistory(previous, { ...emptyHistory, messages: [accepted] }));
+      await chat.enqueue(id, text);
       setDraft((current) => current.trim() === text ? '' : current);
-      pendingSend.current = null;
-    } catch (error) {
-      if (error instanceof AccountError && error.status >= 400 && error.status < 500 && error.status !== 429) {
-        pendingSend.current = null;
-      }
-      setSendError(apiMessage(error));
+    } catch {
+      setSendError('无法在设备上保存消息，请重试。');
     } finally {
       sendInFlight.current = false;
       setSending(false);
@@ -176,11 +215,11 @@ function Conversation({ id, peerName, session }: { id: string; peerName?: string
       <ScrollView
         ref={timeline}
         style={styles.timeline}
-        contentContainerStyle={[styles.timelineContent, messages.length === 0 && styles.emptyTimeline]}
+        contentContainerStyle={[styles.timelineContent, messages.length === 0 && pending.length === 0 && styles.emptyTimeline]}
         keyboardShouldPersistTaps="handled"
         onContentSizeChange={scrollToLatest}
       >
-        {data && messages.length === 0 && !error && (
+        {data && messages.length === 0 && pending.length === 0 && !error && (
           <>
             <View style={styles.emptyIcon}>
               <Icon name="chat" size={24} color={colors.accent} />
@@ -196,23 +235,42 @@ function Conversation({ id, peerName, session }: { id: string; peerName?: string
           const isMine = message.senderUserId === session.userId;
           const text = messageText(message);
           const time = formatTime(date);
+          const receipt = compareSequence(peerRead, message.sequence) >= 0
+            ? '已读'
+            : compareSequence(peerDelivered, message.sequence) >= 0 ? '已送达' : '已发送';
 
           return (
             <View key={message.messageId}>
               {startsDay && <Text style={styles.dayLabel}>{formatDay(date)}</Text>}
               <View
                 accessible
-                accessibilityLabel={`${isMine ? '我' : peerName ?? '对方'}，${time}，${text}`}
+                accessibilityLabel={`${isMine ? '我' : peerName ?? '对方'}，${time}，${text}${isMine ? '，' + receipt : ''}`}
                 style={[styles.message, isMine && styles.myMessage]}
               >
                 <View style={[styles.bubble, isMine && styles.myBubble]}>
                   <Text style={[styles.messageText, isMine && styles.myMessageText]}>{text}</Text>
                 </View>
-                <Text style={styles.messageTime}>{time}</Text>
+                <Text style={styles.messageTime}>{isMine ? `${time} · ${receipt}` : time}</Text>
               </View>
             </View>
           );
         })}
+        {pending.filter((entry) => !acceptedIds.has(entry.clientMessageId)).map((entry) => (
+          <View key={entry.clientMessageId} style={[styles.message, styles.myMessage]}>
+            <View style={[styles.bubble, styles.myBubble]}>
+              <Text style={[styles.messageText, styles.myMessageText]}>{entry.text}</Text>
+            </View>
+            {entry.failed ? (
+              <Pressable accessibilityRole="button" onPress={() => {
+                void chat.removeFailed(entry).catch(() => setSendError('无法移除消息，请重试。'));
+              }}>
+                <Text style={styles.messageTime}>发送失败 · 移除</Text>
+              </Pressable>
+            ) : (
+              <Text style={styles.messageTime}>{connected ? '发送中…' : '等待连接…'}</Text>
+            )}
+          </View>
+        ))}
       </ScrollView>
 
       {sendError ? <Text accessibilityRole="alert" style={styles.sendError}>{sendError}</Text> : null}
@@ -246,173 +304,157 @@ function Conversation({ id, peerName, session }: { id: string; peerName?: string
 
 function createStyles(colors: Palette) {
   return StyleSheet.create({
-  safeArea: {
-    flex: 1,
-    backgroundColor: colors.surface,
-  },
-  screen: {
-    flex: 1,
-    backgroundColor: colors.background,
-  },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 11,
-    paddingHorizontal: 14,
-    paddingVertical: 9,
-    backgroundColor: colors.surface,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.line,
-  },
-  back: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  headerTitle: {
-    color: colors.ink,
-    fontSize: 19,
-    fontWeight: '700',
-    flex: 1,
-    paddingRight: 5,
-  },
-  loader: {
-    marginTop: 36,
-  },
-  status: { alignItems: 'center', paddingHorizontal: 18, paddingTop: 18 },
-  sendError: { color: colors.accent, fontSize: 14, paddingHorizontal: 16, paddingVertical: 6 },
-  timeline: {
-    flex: 1,
-    minHeight: 0,
-  },
-  timelineContent: {
-    flexGrow: 1,
-    paddingHorizontal: 22,
-    paddingTop: 22,
-    paddingBottom: 20,
-    gap: 13,
-  },
-  emptyTimeline: {
-    flexGrow: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 12,
-    paddingHorizontal: 22,
-  },
-  emptyIcon: {
-    width: 50,
-    height: 50,
-    backgroundColor: colors.accentSoft,
-    borderRadius: 25,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  emptyTitle: {
-    color: colors.muted,
-    fontSize: 16,
-    lineHeight: 23,
-    fontWeight: '600',
-    textAlign: 'center',
-  },
-  returnLink: {
-    minHeight: 44,
-    justifyContent: 'center',
-    paddingHorizontal: 15,
-  },
-  returnLabel: {
-    color: colors.accent,
-    fontSize: 15,
-    fontWeight: '700',
-  },
-  dayLabel: {
-    alignSelf: 'center',
-    color: colors.muted,
-    fontSize: 12,
-    paddingBottom: 12,
-  },
-  message: {
-    alignItems: 'flex-start',
-    gap: 4,
-  },
-  myMessage: {
-    alignItems: 'flex-end',
-  },
-  bubble: {
-    maxWidth: '83%',
-    backgroundColor: colors.surface,
-    borderRadius: 19,
-    borderBottomLeftRadius: 5,
-    borderWidth: 1,
-    borderColor: colors.line,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-  },
-  myBubble: {
-    backgroundColor: colors.accent,
-    borderColor: colors.accent,
-    borderBottomLeftRadius: 19,
-    borderBottomRightRadius: 5,
-  },
-  messageText: {
-    color: colors.ink,
-    fontSize: 15,
-    lineHeight: 23,
-  },
-  myMessageText: {
-    color: colors.white,
-  },
-  messageTime: {
-    color: colors.muted,
-    fontSize: 11,
-    paddingHorizontal: 3,
-    fontVariant: ['tabular-nums'],
-  },
-  composer: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    backgroundColor: colors.surface,
-    borderTopWidth: 1,
-    borderTopColor: colors.line,
-  },
-  input: {
-    flex: 1,
-    minWidth: 0,
-    minHeight: 46,
-    borderWidth: 1,
-    borderColor: colors.line,
-    backgroundColor: colors.background,
-    borderRadius: 23,
-    color: colors.ink,
-    fontSize: 16,
-    paddingHorizontal: 16,
-    paddingVertical: 9,
-  },
-  send: {
-    minHeight: 46,
-    paddingHorizontal: 17,
-    justifyContent: 'center',
-    alignItems: 'center',
-    borderRadius: 23,
-    backgroundColor: colors.accent,
-  },
-  sendDisabled: {
-    backgroundColor: colors.subtle,
-  },
-  sendLabel: {
-    color: colors.white,
-    fontSize: 15,
-    fontWeight: '700',
-  },
-  sendLabelDisabled: {
-    color: colors.muted,
-  },
-  pressed: {
-    opacity: 0.7,
-  },
-});
+    safeArea: {
+      flex: 1,
+      backgroundColor: colors.background,
+    },
+    screen: { flex: 1 },
+    loader: {
+      marginTop: 36,
+    },
+    status: {
+      alignItems: 'center',
+      backgroundColor: colors.surface,
+      borderRadius: ui.cardRadius,
+      marginHorizontal: ui.gutter,
+      marginTop: 12,
+      paddingHorizontal: 16,
+      paddingTop: 14,
+    },
+    sendError: { color: colors.accent, fontSize: 14, paddingHorizontal: ui.gutter, paddingVertical: 6 },
+    timeline: {
+      flex: 1,
+      minHeight: 0,
+    },
+    timelineContent: {
+      flexGrow: 1,
+      paddingHorizontal: ui.gutter,
+      paddingTop: 18,
+      paddingBottom: 20,
+      gap: 13,
+    },
+    emptyTimeline: {
+      flexGrow: 1,
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 12,
+    },
+    emptyIcon: {
+      width: 50,
+      height: 50,
+      backgroundColor: colors.accentSoft,
+      borderRadius: ui.controlRadius,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    emptyTitle: {
+      color: colors.muted,
+      fontSize: 16,
+      lineHeight: 23,
+      fontWeight: '600',
+      textAlign: 'center',
+    },
+    returnLink: {
+      minHeight: 44,
+      justifyContent: 'center',
+      paddingHorizontal: 15,
+    },
+    returnLabel: {
+      color: colors.accent,
+      fontSize: 15,
+      fontWeight: '700',
+    },
+    dayLabel: {
+      alignSelf: 'center',
+      color: colors.muted,
+      fontSize: 12,
+      backgroundColor: colors.subtle,
+      borderRadius: 12,
+      paddingHorizontal: 11,
+      paddingVertical: 4,
+      marginBottom: 10,
+    },
+    message: {
+      alignItems: 'flex-start',
+      gap: 4,
+    },
+    myMessage: {
+      alignItems: 'flex-end',
+    },
+    bubble: {
+      maxWidth: '83%',
+      backgroundColor: colors.surface,
+      borderRadius: ui.cardRadius,
+      borderBottomLeftRadius: 5,
+      borderWidth: 1,
+      borderColor: colors.line,
+      paddingHorizontal: 14,
+      paddingVertical: 10,
+    },
+    myBubble: {
+      backgroundColor: colors.accent,
+      borderColor: colors.accent,
+      borderBottomLeftRadius: ui.cardRadius,
+      borderBottomRightRadius: 5,
+    },
+    messageText: {
+      color: colors.ink,
+      fontSize: 15,
+      lineHeight: 23,
+    },
+    myMessageText: {
+      color: colors.white,
+    },
+    messageTime: {
+      color: colors.muted,
+      fontSize: 11,
+      paddingHorizontal: 3,
+      fontVariant: ['tabular-nums'],
+    },
+    composer: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 10,
+      paddingHorizontal: ui.gutter,
+      paddingVertical: 10,
+      backgroundColor: colors.surface,
+      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopColor: colors.line,
+    },
+    input: {
+      flex: 1,
+      minWidth: 0,
+      minHeight: 46,
+      borderWidth: 1,
+      borderColor: colors.line,
+      backgroundColor: colors.background,
+      borderRadius: ui.controlRadius,
+      color: colors.ink,
+      fontSize: 16,
+      paddingHorizontal: 16,
+      paddingVertical: 9,
+    },
+    send: {
+      minHeight: 46,
+      paddingHorizontal: 17,
+      justifyContent: 'center',
+      alignItems: 'center',
+      borderRadius: ui.controlRadius,
+      backgroundColor: colors.accent,
+    },
+    sendDisabled: {
+      backgroundColor: colors.subtle,
+    },
+    sendLabel: {
+      color: colors.white,
+      fontSize: 15,
+      fontWeight: '700',
+    },
+    sendLabelDisabled: {
+      color: colors.muted,
+    },
+    pressed: {
+      opacity: 0.7,
+    },
+  });
 }

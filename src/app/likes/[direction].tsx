@@ -7,7 +7,8 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { AccountError } from '@/auth/api';
 import { useAuth } from '@/auth/session';
 import { apiMessage, likeCandidate, loadLikes, type LikeDirection } from '@/dating/api';
-import { Avatar, Icon, useColors, useThemedStyles, type Palette } from '@/dating/design';
+import { Avatar, Icon, SocialPageBackground, ui, useColors, useThemedStyles, type Palette } from '@/dating/design';
+import { SocialHeader } from '@/dating/social-header';
 import { useFocusedLoad } from '@/dating/use-focused-load';
 
 export default function LikesScreen() {
@@ -20,7 +21,7 @@ function LikesList({ direction }: { direction: LikeDirection }) {
   const styles = useThemedStyles(createStyles);
   const { session } = useAuth();
   const incoming = direction === 'incoming';
-  const title = incoming ? '喜欢我的人' : '我的喜欢';
+  const title = incoming ? '心动我的' : '我心动的';
   const load = useCallback(() => session ? loadLikes(session, direction) : Promise.resolve([]), [session, direction]);
   const { data, error, refresh, setData } = useFocusedLoad(load);
   const [replyingTo, setReplyingTo] = useState('');
@@ -61,16 +62,8 @@ function LikesList({ direction }: { direction: LikeDirection }) {
 
   return (
     <SafeAreaView edges={['top', 'bottom']} style={styles.screen}>
-      <View style={styles.header}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="返回我的"
-          onPress={() => router.canGoBack() ? router.back() : router.replace('/profile')}
-          style={({ pressed }) => [styles.back, pressed && styles.pressed]}>
-          <Icon name="back" size={20} color={colors.accent} />
-        </Pressable>
-        <Text accessibilityRole="header" style={styles.title}>{title}</Text>
-      </View>
+      <SocialPageBackground />
+      <SocialHeader title={title} backLabel="返回我的" onBack={() => router.canGoBack() ? router.back() : router.replace('/profile')} />
       <FlatList
         data={data ?? []}
         keyExtractor={({ peer }) => peer.userId}
@@ -88,7 +81,7 @@ function LikesList({ direction }: { direction: LikeDirection }) {
           </View>
         ) : undefined}
         ListEmptyComponent={
-          !data && !error ? <ActivityIndicator color={colors.accent} accessibilityLabel="正在加载" /> :
+          !data && !error ? <ActivityIndicator color={colors.accent} accessibilityLabel="正在加载" style={styles.loading} /> :
           !error ? (
             <View style={styles.empty}>
               <View style={styles.emptyIcon}><Icon name={incoming ? 'match' : 'heart'} color={colors.accent} size={27} /></View>
@@ -149,16 +142,11 @@ function LikesList({ direction }: { direction: LikeDirection }) {
 function createStyles(colors: Palette) {
   return StyleSheet.create({
     screen: { flex: 1, backgroundColor: colors.background },
-    header: { flexDirection: 'row', alignItems: 'center', gap: 14, paddingHorizontal: 24, paddingTop: 20, paddingBottom: 16 },
-    title: { color: colors.ink, fontSize: 26, fontWeight: '700' },
-    back: {
-      width: 44, height: 44, borderRadius: 22, borderWidth: 1, borderColor: colors.line,
-      backgroundColor: colors.surface, alignItems: 'center', justifyContent: 'center',
-    },
-    content: { paddingHorizontal: 24, paddingTop: 5, paddingBottom: 24, gap: 10 },
+    content: { paddingHorizontal: ui.gutter, paddingTop: 5, paddingBottom: 24, gap: 10 },
+    loading: { marginTop: 40 },
     row: {
       flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 78, paddingHorizontal: 12,
-      borderRadius: 20, borderWidth: 1, borderColor: colors.line, backgroundColor: colors.surface,
+      borderRadius: ui.cardRadius, borderWidth: 1, borderColor: colors.line, backgroundColor: colors.surface,
     },
     person: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10, minWidth: 0, alignSelf: 'stretch' },
     personDetails: { flex: 1, minWidth: 0, gap: 3 },
@@ -166,7 +154,7 @@ function createStyles(colors: Palette) {
     details: { color: colors.muted, fontSize: 13 },
     relationship: { color: colors.muted, fontSize: 13, paddingHorizontal: 8 },
     action: {
-      minHeight: 42, borderRadius: 22, backgroundColor: colors.accentSoft,
+      minHeight: 44, borderRadius: ui.controlRadius, backgroundColor: colors.accentSoft,
       alignItems: 'center', justifyContent: 'center', paddingHorizontal: 12,
     },
     actionText: { color: colors.accent, fontSize: 13, fontWeight: '700' },
@@ -175,7 +163,7 @@ function createStyles(colors: Palette) {
     feedback: { color: colors.accent, fontSize: 14, fontWeight: '600', flex: 1 },
     error: { color: colors.muted, fontSize: 14, flex: 1 },
     empty: {
-      minHeight: 170, borderWidth: 1, borderColor: colors.line, borderRadius: 24,
+      minHeight: 170, borderWidth: 1, borderColor: colors.line, borderRadius: ui.cardRadius,
       backgroundColor: colors.surface, alignItems: 'center', justifyContent: 'center', gap: 12,
     },
     emptyIcon: {

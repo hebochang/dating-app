@@ -13,9 +13,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { useAuth } from '@/auth/session';
-import { palettes } from '@/dating/design';
-
-const colors = palettes.女;
+import { SocialPageBackground, ui, useColors, useThemedStyles, type Palette } from '@/dating/design';
 
 function passwordByteLength(password: string) {
   let bytes = 0;
@@ -30,6 +28,8 @@ function passwordByteLength(password: string) {
 }
 
 export default function LoginScreen() {
+  const colors = useColors();
+  const styles = useThemedStyles(createStyles);
   const { authenticate } = useAuth();
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [username, setUsername] = useState('');
@@ -77,6 +77,7 @@ export default function LoginScreen() {
 
   return (
     <SafeAreaView style={styles.screen}>
+      <SocialPageBackground />
       <KeyboardAvoidingView style={styles.fill} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
           <View style={styles.brand}>
@@ -158,17 +159,17 @@ export default function LoginScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (colors: Palette) => StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.background },
   fill: { flex: 1 },
-  content: { flexGrow: 1, justifyContent: 'center', paddingHorizontal: 24, paddingVertical: 32 },
+  content: { flexGrow: 1, justifyContent: 'center', paddingHorizontal: ui.gutter, paddingVertical: 32 },
   brand: { marginHorizontal: 4, marginBottom: 22 },
   brandName: { fontSize: 32, letterSpacing: -1, fontWeight: '800', color: colors.accent },
   card: {
     ...colors.cardShadow, padding: 24, gap: 20,
-    borderRadius: 28, borderWidth: 1, borderColor: colors.line, backgroundColor: colors.surface,
+    borderRadius: ui.cardRadius, borderWidth: 1, borderColor: colors.line, backgroundColor: colors.surface,
   },
-  title: { fontSize: 25, fontWeight: '700', color: colors.ink, marginBottom: 2 },
+  title: { fontSize: ui.headingSize, lineHeight: ui.headingLine, fontWeight: '700', color: colors.ink, marginBottom: 2 },
   field: { gap: 8 },
   label: { fontSize: 14, fontWeight: '600', color: colors.ink },
   input: {

@@ -37,7 +37,6 @@ export type Profile = {
   verifications?: Record<VerificationId, boolean>;
   prompts?: Prompt[];
   wechat?: string;
-  gender?: Gender;
 };
 
 export type Message = {
@@ -60,5 +59,4 @@ export const initialProfile: Profile = {
   wechat: '',
   verifications: emptyVerifications,
   prompts: emptyPrompts,
-  gender: '女',
 };

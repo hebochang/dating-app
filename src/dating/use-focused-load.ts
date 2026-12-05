@@ -4,7 +4,7 @@ import { AppState } from 'react-native';
 
 import { apiMessage } from './api';
 
-export function useFocusedLoad<T>(load: () => Promise<T>, intervalMs?: number, merge?: (previous: T | undefined, next: T) => T) {
+export function useFocusedLoad<T>(load: () => Promise<T>, merge?: (previous: T | undefined, next: T) => T) {
   const [data, setData] = useState<T>();
   const [error, setError] = useState('');
   const refetch = useRef<() => void>(undefined);
@@ -14,13 +14,11 @@ export function useFocusedLoad<T>(load: () => Promise<T>, intervalMs?: number, m
     let active = true;
     let loading = false;
     let refreshQueued = false;
-    let timer: ReturnType<typeof setTimeout>;
     async function fetchData() {
       if (loading) {
         refreshQueued = true;
         return;
       }
-      clearTimeout(timer);
       loading = true;
       try {
         if (AppState.currentState === 'background') return;
@@ -35,8 +33,6 @@ export function useFocusedLoad<T>(load: () => Promise<T>, intervalMs?: number, m
         if (active && refreshQueued) {
           refreshQueued = false;
           void fetchData();
-        } else if (active && intervalMs) {
-          timer = setTimeout(fetchData, intervalMs);
         }
       }
     }
@@ -47,11 +43,10 @@ export function useFocusedLoad<T>(load: () => Promise<T>, intervalMs?: number, m
     void fetchData();
     return () => {
       active = false;
-      clearTimeout(timer);
       refetch.current = undefined;
       subscription.remove();
     };
-  }, [load, intervalMs, merge]));
+  }, [load, merge]));
 
   return { data, error, refresh, setData };
 }

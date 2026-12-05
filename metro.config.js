@@ -9,6 +9,8 @@ const apiPaths = new Set([
   '/v1/account/password/register',
   '/v1/account/password/login',
   '/v1/account/refresh',
+  '/v1/account/gender/get',
+  '/v1/account/gender/set',
   '/v1/profile/get',
   '/v1/profile/update',
   '/v1/discovery/candidates',

@@ -16,8 +16,11 @@ export type Palette = {
   subtle: string;
   white: string;
   frame: string;
+  wash: string;
   cardShadow: ViewStyle;
 };
+
+export const ui = { gutter: 16, cardRadius: 18, headingSize: 26, headingLine: 34, headerHeight: 64, controlRadius: 14 } as const;
 
 function shadow(rgb: string): ViewStyle {
   return Platform.OS === 'web'
@@ -43,6 +46,7 @@ export const palettes: Record<Gender, Palette> = {
     subtle: '#F7EEEF',
     white: '#FFFFFF',
     frame: '#F3DDE2',
+    wash: '#F8DBE5',
     cardShadow: shadow('154, 78, 98'),
   },
   男: {
@@ -56,15 +60,38 @@ export const palettes: Record<Gender, Palette> = {
     subtle: '#EEF3F8',
     white: '#FFFFFF',
     frame: '#D7E4F2',
+    wash: '#D7E7FA',
     cardShadow: shadow('31, 95, 184'),
   },
 };
 
-const PaletteContext = createContext(palettes.女);
+export const guestColors: Palette = {
+  background: '#F7F7FA',
+  surface: '#FFFFFF',
+  ink: '#28243D',
+  muted: '#6E6A80',
+  line: '#EBE9F1',
+  accent: '#705ACF',
+  accentSoft: '#EEEBFC',
+  subtle: '#F5F3FA',
+  white: '#FFFFFF',
+  frame: '#EFEDF5',
+  wash: '#DFE3FC',
+  cardShadow: shadow('71, 57, 96'),
+};
+
+const PaletteContext = createContext(guestColors);
 const styleCache = new WeakMap<Palette, Map<(colors: Palette) => unknown, unknown>>();
 
-export function PaletteProvider({ gender, children }: { gender?: Gender | null; children: ReactNode }) {
-  return <PaletteContext.Provider value={palettes[gender === '男' ? '男' : '女']}>{children}</PaletteContext.Provider>;
+export function PaletteProvider({ colors, children }: { colors: Palette; children: ReactNode }) {
+  return <PaletteContext.Provider value={colors}>{children}</PaletteContext.Provider>;
+}
+
+export function SocialPageBackground() {
+  const colors = useColors();
+  return <View pointerEvents="none" aria-hidden style={[styles.pageWash, {
+    backgroundImage: `linear-gradient(171deg, ${colors.wash} 0%, ${colors.background} 94%)`,
+  }]} />;
 }
 
 export function useColors() {
@@ -101,6 +128,8 @@ const symbols = {
   check: { ios: 'checkmark', android: 'check', web: 'check' },
   chat: { ios: 'bubble.left', android: 'chat_bubble_outline', web: 'chat_bubble_outline' },
   activity: { ios: 'person.2', android: 'diversity_3', web: 'diversity_3' },
+  refresh: { ios: 'arrow.clockwise', android: 'refresh', web: 'refresh' },
+  briefcase: { ios: 'briefcase', android: 'work_outline', web: 'work_outline' },
 } satisfies Record<string, SymbolViewProps['name']>;
 
 export function Icon({ name, color, size = 22 }: {
@@ -131,6 +160,9 @@ export function Avatar({ person, size = 52 }: {
 }
 
 const styles = StyleSheet.create({
+  pageWash: {
+    position: 'absolute', top: 0, left: 0, right: 0, height: 260,
+  },
   avatar: { alignItems: 'center', justifyContent: 'center' },
   initial: { fontWeight: '600' },
 });

@@ -2,7 +2,6 @@ import {
   emptyPrompts,
   emptyVerifications,
   initialProfile,
-  type Gender,
   type Profile,
   type Prompt,
   type VerificationId,
@@ -13,7 +12,6 @@ type NormalizedProfile = Profile & {
   hometown: string;
   goal: string;
   wechat: string;
-  gender: Gender;
   verifications: Record<VerificationId, boolean>;
   prompts: Prompt[];
 };
@@ -51,7 +49,6 @@ export function normalizeProfile(profile?: Partial<Profile> | null): NormalizedP
     hometown: merged.hometown ?? '',
     goal: merged.goal ?? '',
     wechat: merged.wechat ?? '',
-    gender: merged.gender === '男' ? '男' : '女',
   };
 }
 
