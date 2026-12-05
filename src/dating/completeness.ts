@@ -98,17 +98,18 @@ export function profileCompleteness(profile: Profile): { percent: number; module
 }
 
 function checkCompleteness() {
-  const empty = profileCompleteness({
+  const empty = profileCompleteness(initialProfile);
+  const partial = {
     ...initialProfile,
-    age: 0,
-    city: '',
-    occupation: '',
-    bio: '',
-    interests: [],
-  });
-  const sample = profileCompleteness(initialProfile);
+    age: 28,
+    city: '上海',
+    occupation: '产品经理',
+    bio: '喜欢旅行',
+    interests: ['散步', '阅读', '音乐'],
+  };
+  const sample = profileCompleteness(partial);
   const full = profileCompleteness({
-    ...initialProfile,
+    ...partial,
     hometown: '杭州',
     married: '未婚',
     goal: '认真恋爱',

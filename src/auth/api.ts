@@ -33,39 +33,57 @@ export class AccountError extends Error {
   }
 }
 
+export async function postJson<T>(
+  origin: string,
+  path: string,
+  body: object,
+  { accessToken, key, messages, fallback = '服务暂时不可用，请稍后重试。' }: {
+    accessToken?: string;
+    key?: string;
+    messages?: Record<number, string>;
+    fallback?: string;
+  },
+): Promise<T> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12_000);
+  try {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (key) headers['Idempotency-Key'] = key;
+    if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
+    const response = await fetch(origin + path, {
+      method: 'POST',
+      headers,
+      credentials: 'omit',
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+    if (!response.ok) throw new AccountError(response.status, messages?.[response.status] ?? fallback);
+    return await response.json() as T;
+  } catch (err) {
+    if (err instanceof AccountError) throw err;
+    throw new AccountError(0, '无法连接服务，请检查网络后重试。');
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function requestTokens(
   origin: string,
   operation: PasswordMode | 'refresh',
   body: Record<string, string>,
   key: string,
 ): Promise<Tokens> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 12000);
   const path = operation === 'refresh' ? '/refresh' : '/password/' + operation;
-  try {
-    const response = await fetch(origin + '/v1/account' + path, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
-      credentials: 'omit',
-      body: JSON.stringify(body),
-      signal: controller.signal,
-    });
-    if (!response.ok) {
-      const messages: Record<number, string> = {
-        400: '请检查账号和密码的格式。',
-        401: operation === 'refresh' ? '登录已过期，请重新登录。' : '账号或密码错误，请重新输入。',
-        409: '这个用户名已被注册，请更换用户名或直接登录。',
-        429: '尝试次数过多，请稍后再试。',
-      };
-      throw new AccountError(response.status, messages[response.status] ?? '账号服务暂时不可用，请稍后重试。');
-    }
-    const data: unknown = await response.json();
-    if (!isTokens(data)) throw new AccountError(502, '登录响应异常，请稍后重试。');
-    return { userId: data.userId, accessToken: data.accessToken, refreshToken: data.refreshToken, expiresAt: data.expiresAt };
-  } catch (err) {
-    if (err instanceof AccountError) throw err;
-    throw new AccountError(0, '无法连接账号服务，请检查网络后重试。');
-  } finally {
-    clearTimeout(timer);
-  }
+  const data = await postJson<unknown>(origin, '/v1/account' + path, body, {
+    key,
+    fallback: '账号服务暂时不可用，请稍后重试。',
+    messages: {
+      400: '请检查账号和密码的格式。',
+      401: operation === 'refresh' ? '登录已过期，请重新登录。' : '账号或密码错误，请重新输入。',
+      409: '这个用户名已被注册，请更换用户名或直接登录。',
+      429: '尝试次数过多，请稍后再试。',
+    },
+  });
+  if (!isTokens(data)) throw new AccountError(502, '登录响应异常，请稍后重试。');
+  return { userId: data.userId, accessToken: data.accessToken, refreshToken: data.refreshToken, expiresAt: data.expiresAt };
 }

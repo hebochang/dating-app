@@ -67,6 +67,8 @@ function ThemedShell({ signedIn, authReady, holdSplash }: {
                 <Stack.Protected guard={signedIn}>
                   <Stack.Screen name="(tabs)" />
                   <Stack.Screen name="chat/[id]" />
+                  <Stack.Screen name="likes/[direction]" />
+                  <Stack.Screen name="person/[id]" />
                 </Stack.Protected>
                 <Stack.Protected guard={!signedIn}>
                   <Stack.Screen name="login" />

@@ -1,12 +1,14 @@
 import { Link, router } from 'expo-router';
+import { useCallback } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { people } from '@/dating/data';
+import { useAuth } from '@/auth/session';
+import { compareSequence, loadInbox, messageText } from '@/dating/api';
 import { Avatar, Icon, useColors, useThemedStyles, type Palette } from '@/dating/design';
-import { useDating } from '@/dating/state';
+import { useFocusedLoad } from '@/dating/use-focused-load';
 
-function formatPreviewTime(time: number) {
+function formatPreviewTime(time: string) {
   const date = new Date(time);
 
   if (date.toDateString() === new Date().toDateString()) {
@@ -19,26 +21,26 @@ function formatPreviewTime(time: number) {
 export default function MessagesScreen() {
   const colors = useColors();
   const styles = useThemedStyles(createStyles);
-  const { matchIds, messages, ready } = useDating();
-  const threads = matchIds.flatMap((id) => {
-    const person = people.find((candidate) => candidate.id === id);
-    if (!person) return [];
-    const conversation = messages[id];
-    return [{ person, latest: conversation?.[conversation.length - 1] }];
-  }).sort((left, right) => {
-    if (!left.latest && right.latest) return -1;
-    if (left.latest && !right.latest) return 1;
-    return (right.latest?.time ?? 0) - (left.latest?.time ?? 0);
-  });
+  const { session } = useAuth();
+  const load = useCallback(() => session ? loadInbox(session) : Promise.resolve([]), [session]);
+  const { data: threads, error, refresh } = useFocusedLoad(load, 12_000);
 
   return (
     <SafeAreaView edges={['top']} style={styles.screen}>
       <ScrollView contentContainerStyle={styles.content}>
         <Text accessibilityRole="header" style={styles.title}>消息</Text>
 
-        {!ready ? (
+        {error ? (
+          <View style={styles.empty}>
+            <Text accessibilityRole="alert" style={styles.emptyText}>{error}</Text>
+            <Pressable accessibilityRole="button" onPress={refresh} style={styles.primary}>
+              <Text style={styles.primaryLabel}>重试</Text>
+            </Pressable>
+          </View>
+        ) : null}
+        {!threads && !error ? (
           <ActivityIndicator accessibilityLabel="正在加载消息" color={colors.accent} style={styles.loader} />
-        ) : threads.length === 0 ? (
+        ) : threads?.length === 0 && !error ? (
           <View style={styles.empty}>
             <View style={styles.emptyIcon}>
               <Icon name="chat" size={25} />
@@ -53,33 +55,39 @@ export default function MessagesScreen() {
               <Text style={styles.primaryLabel}>去匹配</Text>
             </Pressable>
           </View>
-        ) : (
+        ) : threads?.length ? (
           <View style={styles.listWrap}>
           <View style={styles.list}>
-            {threads.map(({ person, latest }, index) => (
-              <Link key={person.id} href={{ pathname: '/chat/[id]', params: { id: person.id } }} asChild>
-                <Pressable accessibilityLabel={`和${person.name}的对话`}>
+            {threads.map(({ conversationId, peer, latestMessage, latestSequence, readSequence }, index) => {
+              const name = peer?.displayName || '用户';
+              const unread = compareSequence(latestSequence, readSequence) > 0;
+              const ownMessage = latestMessage?.senderUserId === session?.userId;
+              const preview = latestMessage ? messageText(latestMessage) : '新匹配，打个招呼吧';
+              return (
+              <Link key={conversationId} href={{ pathname: '/chat/[id]', params: { id: conversationId } }} asChild>
+                <Pressable accessibilityLabel={`和${name}的对话${unread ? '，有未读消息' : ''}`}>
                   {({ pressed }) => (
                     <View style={[styles.row, pressed && styles.rowPressed]}>
-                      <Avatar person={person} size={54} />
+                      <Avatar person={{ name }} size={54} />
                       <View style={[styles.details, index > 0 && styles.divider]}>
                         <View style={styles.info}>
-                          <Text numberOfLines={1} style={styles.name}>{person.name}</Text>
-                          <Text numberOfLines={1} style={[styles.preview, !latest && styles.fresh]}>
-                            {latest ? (latest.sender === 'me' ? `你：${latest.text}` : latest.text) : '新匹配，打个招呼吧'}
+                          <Text numberOfLines={1} style={styles.name}>{name}</Text>
+                          <Text numberOfLines={1} style={[styles.preview, (!latestMessage || unread) && styles.fresh]}>
+                            {ownMessage ? `你：${preview}` : preview}
                           </Text>
                         </View>
-                        {latest ? <Text style={styles.time}>{formatPreviewTime(latest.time)}</Text> : null}
+                        {latestMessage ? <Text style={styles.time}>{formatPreviewTime(latestMessage.acceptedAt)}</Text> : null}
                         <Icon name="chevron" size={16} color={colors.muted} />
                       </View>
                     </View>
                   )}
                 </Pressable>
               </Link>
-            ))}
+              );
+            })}
           </View>
           </View>
-        )}
+        ) : null}
       </ScrollView>
     </SafeAreaView>
   );

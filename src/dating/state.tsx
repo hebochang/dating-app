@@ -2,7 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
 
 import { normalizeProfile } from './completeness';
-import { initialMatchIds, initialMessages, initialProfile, mutualLikeIds, type Message, type Profile } from './data';
+import { initialProfile, type Message, type Profile } from './data';
 
 type Decision = 'like' | 'skip';
 
@@ -13,18 +13,17 @@ type DatingData = {
   messages: Record<string, Message[]>;
 };
 
-type DatingContextValue = DatingData & {
+type DatingContextValue = Pick<DatingData, 'profile' | 'decisions'> & {
   ready: boolean;
   saveProfile: (profile: Profile) => void;
   decide: (personId: string, decision: Decision) => void;
-  sendMessage: (personId: string, text: string) => void;
 };
 
 const initialData: DatingData = {
   profile: initialProfile,
   decisions: {},
-  matchIds: initialMatchIds,
-  messages: initialMessages,
+  matchIds: [],
+  messages: {},
 };
 
 const DatingContext = createContext<DatingContextValue | null>(null);
@@ -43,7 +42,7 @@ export function DatingProvider({ children, userId }: { children: ReactNode; user
         setData({ ...initialData, ...restored, profile: normalizeProfile(restored.profile) });
       }
     }).catch(() => {
-      // The demo can still be used if device storage is unavailable.
+      // The app can still load if device storage is unavailable.
     }).finally(() => {
       if (active) setReady(true);
     });
@@ -60,7 +59,8 @@ export function DatingProvider({ children, userId }: { children: ReactNode; user
   }, [data, ready, storageKey]);
 
   const value: DatingContextValue = {
-    ...data,
+    profile: data.profile,
+    decisions: data.decisions,
     ready,
     saveProfile(profile) {
       setData((current) => ({ ...current, profile: normalizeProfile(profile) }));
@@ -68,24 +68,7 @@ export function DatingProvider({ children, userId }: { children: ReactNode; user
     decide(personId, decision) {
       setData((current) => {
         if (current.decisions[personId]) return current;
-        const matched = decision === 'like' && mutualLikeIds.includes(personId);
-        return {
-          ...current,
-          decisions: { ...current.decisions, [personId]: decision },
-          matchIds: matched ? [personId, ...current.matchIds] : current.matchIds,
-        };
-      });
-    },
-    sendMessage(personId, text) {
-      const body = text.trim();
-      if (!body) return;
-
-      const time = Date.now();
-      setData((current) => {
-        if (!current.matchIds.includes(personId)) return current;
-        const thread = current.messages[personId] ?? [];
-        const message: Message = { id: `${time}-${thread.length}`, sender: 'me', text: body, time };
-        return { ...current, messages: { ...current.messages, [personId]: [...thread, message] } };
+        return { ...current, decisions: { ...current.decisions, [personId]: decision } };
       });
     },
   };

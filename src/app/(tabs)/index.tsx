@@ -1,28 +1,125 @@
-import { Image } from 'expo-image';
-import { Link } from 'expo-router';
-import { useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { randomUUID } from 'expo-crypto';
+import { Link, useIsFocused } from 'expo-router';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Animated, Easing, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { initialMatchIds, mutualLikeIds, people, type Person } from '@/dating/data';
+import { useAuth } from '@/auth/session';
+import { apiMessage, likeCandidate, listCandidates, listOutgoingLikedIds, type PublicProfile } from '@/dating/api';
 import { Icon, useColors, useThemedStyles, type Palette } from '@/dating/design';
+import { PublicProfileCard } from '@/dating/public-profile-card';
 import { useDating } from '@/dating/state';
+import { useFocusedLoad } from '@/dating/use-focused-load';
+import { useReducedMotion } from '@/dating/use-reduced-motion';
+
+type CandidatePage = {
+  candidates: PublicProfile[];
+  likedIds: Set<string>;
+  nextCursor?: string;
+};
 
 export default function MatchScreen() {
   const colors = useColors();
   const styles = useThemedStyles(createStyles);
   const { decisions, ready, decide } = useDating();
-  const [recentMatch, setRecentMatch] = useState<Person | null>(null);
-  const { height } = useWindowDimensions();
+  const { session } = useAuth();
+  const isFocused = useIsFocused();
+  const reduceMotion = useReducedMotion();
+  const [recentMatch, setRecentMatch] = useState<{ conversationId: string; name: string } | null>(null);
+  const [choosing, setChoosing] = useState<PublicProfile | null>(null);
+  const [exit] = useState(() => new Animated.Value(0));
+  const [choiceError, setChoiceError] = useState('');
+  const [pageFailure, setPageFailure] = useState<{ page: CandidatePage; message: string }>();
+  const activeLike = useRef<{ userId: string; key: string } | null>(null);
+  const decisionInFlight = useRef(false);
+  const finishedIds = useRef(new Set<string>());
+  const { height, width } = useWindowDimensions();
+  const load = useCallback(async (): Promise<CandidatePage | null> => {
+    if (!session || !ready) return null;
+    const [page, likedIds] = await Promise.all([listCandidates(session), listOutgoingLikedIds(session)]);
+    return { candidates: page.candidates ?? [], likedIds, nextCursor: page.nextCursor };
+  }, [session, ready]);
+  const { data, error, refresh, setData } = useFocusedLoad(load);
 
-  const recommendations = people.filter(({ id }) => !initialMatchIds.includes(id) && !decisions[id]);
-  const person = recommendations[0];
+  const nextPerson = data?.candidates.find(({ userId }) => !decisions[userId] && !data.likedIds.has(userId));
+  const person = choosing ?? nextPerson;
+  const name = person?.displayName || '用户';
   const photoHeight = Math.max(224, Math.min(386, Math.round(height * 0.4)));
+  const pageError = pageFailure?.page === data ? pageFailure?.message : undefined;
 
-  function choose(decision: 'like' | 'skip') {
-    if (!person || !ready) return;
-    decide(person.id, decision);
-    setRecentMatch(decision === 'like' && mutualLikeIds.includes(person.id) ? person : null);
+  useEffect(() => {
+    if (!isFocused || !session || !data?.nextCursor || person || pageFailure?.page === data) return;
+    const cursor = data.nextCursor;
+    let active = true;
+    void listCandidates(session, cursor).then((page) => {
+      if (!active) return;
+      setData((current) => current === data ? {
+        candidates: page.candidates ?? [],
+        likedIds: data.likedIds,
+        nextCursor: page.nextCursor && page.nextCursor > cursor ? page.nextCursor : undefined,
+      } : current);
+    }).catch((error) => {
+      if (active) setPageFailure({ page: data, message: apiMessage(error) });
+    });
+    return () => { active = false; };
+  }, [data, isFocused, pageFailure, person, session, setData]);
+
+  const displayedId = person?.userId;
+  useLayoutEffect(() => {
+    if (!displayedId) return;
+    exit.setValue(0);
+    return () => exit.stopAnimation();
+  }, [displayedId, exit]);
+
+  useEffect(() => {
+    if (reduceMotion) exit.stopAnimation();
+  }, [exit, reduceMotion]);
+
+  async function choose(decision: 'like' | 'skip') {
+    if (!nextPerson || !ready || !session || decisionInFlight.current || finishedIds.current.has(nextPerson.userId)) return;
+    decisionInFlight.current = true;
+    setChoosing(nextPerson);
+    setChoiceError('');
+
+    try {
+      let match: { conversationId: string; name: string } | undefined;
+      if (decision === 'like') {
+        if (activeLike.current?.userId !== nextPerson.userId) {
+          activeLike.current = { userId: nextPerson.userId, key: randomUUID() };
+        }
+        const result = await likeCandidate(session, nextPerson.userId, activeLike.current.key);
+        activeLike.current = null;
+        if (result.matched && result.conversationId) {
+          match = { conversationId: result.conversationId, name: nextPerson.displayName || '用户' };
+        }
+      }
+      if (!reduceMotion) {
+        await new Promise<void>((resolve) => {
+          Animated.timing(exit, {
+            toValue: decision === 'like' ? 1 : -1,
+            duration: 220,
+            easing: Easing.in(Easing.cubic),
+            useNativeDriver: Platform.OS !== 'web',
+          }).start(() => resolve());
+        });
+      }
+      finishedIds.current.add(nextPerson.userId);
+      decide(nextPerson.userId, decision);
+      if (match) setRecentMatch(match);
+    } catch (error) {
+      setChoiceError(apiMessage(error));
+    } finally {
+      decisionInFlight.current = false;
+      setChoosing(null);
+    }
+  }
+
+  function retry() {
+    if (pageError && !error) {
+      setPageFailure(undefined);
+    } else {
+      refresh();
+    }
   }
 
   return (
@@ -31,20 +128,16 @@ export default function MatchScreen() {
         <View style={styles.brand}>
           <View style={styles.brandIcon}><Icon name="heart" size={16} color={colors.white} /></View>
           <Text style={styles.brandName}>99久久</Text>
-          <Text style={styles.demoLabel}>示例资料</Text>
         </View>
 
         <View style={styles.headingRow}>
           <Text accessibilityRole="header" style={styles.heading}>匹配</Text>
-          {ready && recommendations.length > 0 && (
-            <Text style={styles.meta}>还有 {recommendations.length} 位</Text>
-          )}
         </View>
 
         {recentMatch && (
           <View style={styles.matchNotice}>
             <Text accessibilityLiveRegion="polite" style={styles.matchText}>和{recentMatch.name}匹配成功</Text>
-            <Link href={{ pathname: '/chat/[id]', params: { id: recentMatch.id } }} asChild>
+            <Link href={{ pathname: '/chat/[id]', params: { id: recentMatch.conversationId } }} asChild>
               <Pressable style={styles.matchLink}>
                 <Text style={styles.matchLinkText}>去聊天</Text>
                 <Icon name="chevron" size={16} color={colors.accent} />
@@ -53,59 +146,57 @@ export default function MatchScreen() {
           </View>
         )}
 
-        {!ready ? (
+        {choiceError ? <Text accessibilityRole="alert" style={styles.error}>{choiceError}</Text> : null}
+        {!person && (error || pageError) ? (
+          <View style={styles.empty}>
+            <Text accessibilityRole="alert" style={styles.emptyTitle}>{error || pageError}</Text>
+            <Pressable accessibilityRole="button" onPress={retry} style={[styles.button, styles.emptyButton]}>
+              <Text style={styles.matchLinkText}>重试</Text>
+            </Pressable>
+          </View>
+        ) : !person && (!ready || !data || data.nextCursor) ? (
           <Text style={styles.loading}>正在加载资料…</Text>
         ) : person ? (
-          <View style={styles.cardWrap}>
-          <View style={styles.card}>
-            <Image
-              key={person.id}
-              source={person.photo}
-              contentFit="cover"
-              contentPosition={{ left: '50%', top: '42%' }}
-              accessibilityLabel={`${person.name}的示例照片`}
-              accessible
-              style={[styles.photo, { height: photoHeight }]}
-            />
-            <View style={styles.details}>
-              <View style={styles.nameRow}>
-                <Text style={styles.name}>{person.name}</Text>
-                <Text style={styles.age}>{person.age} 岁</Text>
-              </View>
-              <View style={styles.location}>
-                <Icon name="pin" size={16} color={colors.muted} />
-                <Text style={styles.meta}>{person.city} · {person.occupation}</Text>
-              </View>
-              <Text style={styles.bio}>{person.bio}</Text>
-              <View style={styles.interests}>
-                {person.interests.map((interest) => (
-                  <Text key={interest} style={styles.interest}>{interest}</Text>
-                ))}
-              </View>
-            </View>
-          </View>
-          </View>
+          <Animated.View style={{
+            opacity: exit.interpolate({ inputRange: [-1, 0, 1], outputRange: [0, 1, 0] }),
+            transform: [
+              { translateX: exit.interpolate({ inputRange: [-1, 0, 1], outputRange: [-Math.min(width, 500) * 0.66, 0, Math.min(width, 500) * 0.66] }) },
+              { rotate: exit.interpolate({ inputRange: [-1, 0, 1], outputRange: ['-12deg', '0deg', '12deg'] }) },
+            ],
+          }}>
+            <PublicProfileCard profile={person} photoHeight={photoHeight} />
+            <Link href={{ pathname: '/person/[id]', params: { id: person.userId } }} asChild>
+              <Pressable accessibilityLabel={`查看${name}的资料`} disabled={Boolean(choosing)}
+                style={({ pressed }) => [styles.detailLink, pressed && styles.pressed]}>
+                <Text style={styles.matchLinkText}>查看资料</Text>
+                <Icon name="chevron" size={16} color={colors.accent} />
+              </Pressable>
+            </Link>
+          </Animated.View>
         ) : (
           <View style={styles.empty}>
             <Icon name="heart" size={28} color={colors.accent} />
-            <Text style={styles.emptyTitle}>今天的推荐看完了</Text>
+            <Text style={styles.emptyTitle}>暂时没有推荐</Text>
             <Link href="/messages" asChild>
               <Pressable style={StyleSheet.flatten([styles.button, styles.like, styles.emptyButton])}>
                 <Text style={[styles.buttonText, styles.likeText]}>查看消息</Text>
               </Pressable>
             </Link>
+            <Pressable accessibilityRole="button" onPress={refresh} style={[styles.button, styles.emptyButton]}>
+              <Text style={styles.matchLinkText}>刷新推荐</Text>
+            </Pressable>
           </View>
         )}
       </ScrollView>
       {ready && person && (
         <View style={styles.actions}>
-          <Pressable accessibilityRole="button" onPress={() => choose('skip')}
-            style={({ pressed }) => [styles.button, styles.skip, pressed && styles.pressed]}>
+          <Pressable accessibilityRole="button" disabled={Boolean(choosing)} onPress={() => choose('skip')}
+            style={({ pressed }) => [styles.button, styles.skip, (pressed || choosing) && styles.pressed]}>
             <Icon name="skip" size={19} />
             <Text style={styles.buttonText}>跳过</Text>
           </Pressable>
-          <Pressable accessibilityRole="button" onPress={() => choose('like')}
-            style={({ pressed }) => [styles.button, styles.like, pressed && styles.pressed]}>
+          <Pressable accessibilityRole="button" disabled={Boolean(choosing)} onPress={() => choose('like')}
+            style={({ pressed }) => [styles.button, styles.like, (pressed || choosing) && styles.pressed]}>
             <Icon name="heart" size={19} color={colors.white} />
             <Text style={[styles.buttonText, styles.likeText]}>喜欢</Text>
           </Pressable>
@@ -122,21 +213,9 @@ function createStyles(colors: Palette) {
   brand: { flexDirection: 'row', alignItems: 'center', gap: 9, marginBottom: 22 },
   brandIcon: { width: 32, height: 32, borderRadius: 16, backgroundColor: colors.accent, alignItems: 'center', justifyContent: 'center' },
   brandName: { color: colors.accent, fontSize: 17, fontWeight: '700', letterSpacing: 1 },
-  demoLabel: { marginLeft: 'auto', color: colors.muted, fontSize: 12 },
   headingRow: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', gap: 10, marginBottom: 15 },
   heading: { color: colors.ink, fontSize: 30, lineHeight: 38, fontWeight: '600' },
-  meta: { color: colors.muted, fontSize: 13, lineHeight: 20 },
-  cardWrap: { ...colors.cardShadow, borderRadius: 28 },
-  card: { backgroundColor: colors.surface, borderRadius: 28, borderWidth: 1, borderColor: colors.line, overflow: 'hidden' },
-  photo: { width: '100%', backgroundColor: colors.subtle },
-  details: { padding: 16 },
-  nameRow: { flexDirection: 'row', alignItems: 'baseline', gap: 10 },
-  name: { color: colors.ink, fontSize: 24, fontWeight: '600', lineHeight: 32 },
-  age: { color: colors.muted, fontSize: 14 },
-  location: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 2 },
-  bio: { color: colors.ink, fontSize: 14, lineHeight: 22, marginTop: 10 },
-  interests: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 12 },
-  interest: { color: colors.accent, fontSize: 12, lineHeight: 17, paddingHorizontal: 10, paddingVertical: 5, borderRadius: 14, backgroundColor: colors.accentSoft },
+  detailLink: { minHeight: 48, alignSelf: 'center', alignItems: 'center', flexDirection: 'row', gap: 4, paddingHorizontal: 12 },
   actions: { flexDirection: 'row', gap: 10, paddingHorizontal: 22, paddingTop: 8, paddingBottom: 12 },
   button: { flex: 1, minHeight: 50, borderRadius: 25, alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: 7 },
   skip: { backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.line },
@@ -149,6 +228,7 @@ function createStyles(colors: Palette) {
   matchLink: { minHeight: 46, paddingHorizontal: 8, flexDirection: 'row', alignItems: 'center', gap: 2 },
   matchLinkText: { color: colors.accent, fontSize: 14, fontWeight: '700' },
   loading: { marginTop: 20, color: colors.muted, fontSize: 14 },
+  error: { color: colors.accent, fontSize: 14, marginBottom: 12 },
   empty: { ...colors.cardShadow, alignItems: 'center', paddingVertical: 52, paddingHorizontal: 18, gap: 12, borderRadius: 28, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.line },
   emptyTitle: { color: colors.ink, fontSize: 17, fontWeight: '600' },
   emptyButton: { flex: 0, paddingHorizontal: 22, marginTop: 4 },

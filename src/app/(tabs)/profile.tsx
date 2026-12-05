@@ -1,6 +1,8 @@
 import { Image } from 'expo-image';
+import { Link } from 'expo-router';
 import * as ImagePicker from 'expo-image-picker';
-import { useState, type ReactNode } from 'react';
+import { randomUUID } from 'expo-crypto';
+import { useCallback, useRef, useState, type ReactNode } from 'react';
 import {
   ActivityIndicator,
   Keyboard,
@@ -28,7 +30,10 @@ import {
 import { type Gender, type MarriedStatus, type Profile, type Prompt, type VerificationId } from '@/dating/data';
 import { Avatar, Icon, useColors, useThemedStyles, type Palette } from '@/dating/design';
 import { useDating } from '@/dating/state';
+import { AccountError } from '@/auth/api';
 import { useAuth } from '@/auth/session';
+import { apiMessage, getProfile, updateProfile, type ProfileInput } from '@/dating/api';
+import { useFocusedLoad } from '@/dating/use-focused-load';
 
 type Draft = {
   name: string;
@@ -102,7 +107,11 @@ export default function ProfileScreen() {
   const [signOutError, setSignOutError] = useState('');
   const [draft, setDraft] = useState<Draft | null>(null);
   const [error, setError] = useState('');
-  const score = profileCompleteness(draft ? profileFromDraft(draft) : profile);
+  const [saving, setSaving] = useState(false);
+  const pendingSave = useRef<{ body: string; key: string; version: string; input: ProfileInput } | null>(null);
+  const saveInFlight = useRef(false);
+  const loadPublicProfile = useCallback(() => session ? getProfile(session) : Promise.resolve(null), [session]);
+  const publicProfile = useFocusedLoad(loadPublicProfile);
 
   async function logout() {
     if (signingOut) return;
@@ -118,7 +127,7 @@ export default function ProfileScreen() {
   }
 
   function startEditing() {
-    setDraft(draftFromProfile(profile));
+    setDraft(draftFromProfile(displayedProfile));
     setError('');
   }
 
@@ -172,24 +181,70 @@ export default function ProfileScreen() {
     updateDraft({ photos: [...draft.photos, uri].slice(0, photoLimit) });
   }
 
-  function save() {
-    if (!draft) return;
+  async function save() {
+    if (!draft || !session || saveInFlight.current) return;
     const next = profileFromDraft(draft);
     if (!next.name) {
       setError('请输入昵称。');
       return;
     }
-    if (next.age < 18) {
-      setError('请输入有效年龄，至少 18 岁。');
+    if (!Number.isInteger(next.age) || next.age < 18 || next.age > 120) {
+      setError('请输入 18 至 120 岁的有效年龄。');
       return;
     }
     if (!next.city) {
       setError('请输入居住地。');
       return;
     }
-    saveProfile(next);
-    finishEditing();
+    saveInFlight.current = true;
+    setSaving(true);
+    try {
+      const input: ProfileInput = {
+        displayName: next.name,
+        age: next.age,
+        city: next.city,
+        occupation: next.occupation,
+        bio: next.bio,
+        interests: next.interests,
+      };
+      const body = JSON.stringify(input);
+      if (pendingSave.current?.body !== body) {
+        const current = publicProfile.data === undefined || publicProfile.error
+          ? await getProfile(session)
+          : publicProfile.data;
+        input.avatarObjectKey = current?.profile.avatarObjectKey;
+        pendingSave.current = { body, key: randomUUID(), version: current?.version ?? '0', input };
+      }
+      const attempt = pendingSave.current;
+      const saved = await updateProfile(session, attempt.input, attempt.version, attempt.key);
+      pendingSave.current = null;
+      saveProfile(next);
+      publicProfile.setData(saved);
+      publicProfile.refresh();
+      finishEditing();
+    } catch (error) {
+      if (error instanceof AccountError && error.status >= 400 && error.status < 500 && error.status !== 429) {
+        pendingSave.current = null;
+        if (error.status === 409) publicProfile.refresh();
+      }
+      setError(apiMessage(error));
+    } finally {
+      saveInFlight.current = false;
+      setSaving(false);
+    }
   }
+
+  const remote = publicProfile.data?.profile;
+  const displayedProfile = remote ? {
+    ...profile,
+    name: remote.displayName ?? '',
+    age: remote.age ?? 0,
+    city: remote.city ?? '',
+    occupation: remote.occupation ?? '',
+    bio: remote.bio ?? '',
+    interests: remote.interests ?? [],
+  } : profile;
+  const score = profileCompleteness(draft ? profileFromDraft(draft) : displayedProfile);
 
   return (
     <SafeAreaView edges={['top']} style={styles.screen}>
@@ -199,6 +254,7 @@ export default function ProfileScreen() {
           {ready && (
             <Pressable
               accessibilityRole="button"
+              disabled={saving}
               onPress={draft ? finishEditing : startEditing}
               style={({ pressed }) => [styles.headerButton, pressed && styles.pressed]}>
               {!draft && <Icon name="edit" color={colors.accent} size={16} />}
@@ -232,6 +288,7 @@ export default function ProfileScreen() {
           </View>
         ) : (
           <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+            {!draft && <LikesLinks />}
             <ScoreCard score={score} />
             {draft ? (
               <View style={styles.form}>
@@ -384,13 +441,17 @@ export default function ProfileScreen() {
                   )}
                 </Section>
                 {error ? <Text accessibilityLiveRegion="polite" role="alert" style={styles.error}>{error}</Text> : null}
-                <Pressable accessibilityRole="button" onPress={save} style={({ pressed }) => [styles.saveButton, pressed && styles.pressed]}>
-                  <Text style={styles.saveText}>保存资料</Text>
+                <Pressable accessibilityRole="button" disabled={saving} onPress={save}
+                  style={({ pressed }) => [styles.saveButton, (pressed || saving) && styles.pressed]}>
+                  <Text style={styles.saveText}>{saving ? '正在保存…' : '保存资料'}</Text>
                 </Pressable>
               </View>
             ) : (
               <>
-                <ProfileSummary profile={normalizeProfile(profile)} />
+                <ProfileSummary profile={normalizeProfile(displayedProfile)} />
+                {publicProfile.data === null ? (
+                  <Text style={styles.error}>编辑并保存公开资料后，其他用户可以找到你。</Text>
+                ) : null}
                 <View style={styles.sectionCard}>
                   <View style={styles.accountRow}>
                     <View style={styles.identityText}>
@@ -413,6 +474,29 @@ export default function ProfileScreen() {
         )}
       </KeyboardAvoidingView>
     </SafeAreaView>
+  );
+}
+
+function LikesLinks() {
+  const colors = useColors();
+  const styles = useThemedStyles(createStyles);
+  return (
+    <View style={styles.likesRow}>
+      <Link href={{ pathname: '/likes/[direction]', params: { direction: 'outgoing' } }} asChild>
+        <Pressable accessibilityRole="link" style={({ pressed }) => [styles.likesLink, pressed && styles.pressed]}>
+          <View style={styles.likesIcon}><Icon name="heart" color={colors.accent} size={19} /></View>
+          <Text style={styles.likesLabel}>我的喜欢</Text>
+          <Icon name="chevron" color={colors.muted} size={16} />
+        </Pressable>
+      </Link>
+      <Link href={{ pathname: '/likes/[direction]', params: { direction: 'incoming' } }} asChild>
+        <Pressable accessibilityRole="link" style={({ pressed }) => [styles.likesLink, pressed && styles.pressed]}>
+          <View style={styles.likesIcon}><Icon name="match" color={colors.accent} size={20} /></View>
+          <Text style={styles.likesLabel}>喜欢我的人</Text>
+          <Icon name="chevron" color={colors.muted} size={16} />
+        </Pressable>
+      </Link>
+    </View>
   );
 }
 
@@ -471,10 +555,12 @@ function ProfileSummary({ profile }: { profile: Profile }) {
         {profile.photos?.[0] ? (
           <Image source={{ uri: profile.photos[0] }} contentFit="cover" style={styles.avatar} accessibilityLabel="个人照片" />
         ) : (
-          <Avatar person={profile} size={80} />
+          <Avatar person={{ ...profile, name: profile.name || '我' }} size={80} />
         )}
         <View style={styles.identityText}>
-          <Text style={styles.name}>{profile.name} <Text style={styles.age}>{profile.age} 岁</Text></Text>
+          <Text style={styles.name}>
+            {profile.name || '未设置昵称'}{profile.age > 0 ? <Text style={styles.age}> {profile.age} 岁</Text> : null}
+          </Text>
           <View style={styles.location}>
             <Icon name="pin" color={colors.muted} size={16} />
             <Text style={styles.subtitle}>{[profile.city, profile.hometown && `${profile.hometown}人`, profile.occupation].filter(Boolean).join(' · ')}</Text>
@@ -564,6 +650,17 @@ function createStyles(colors: Palette) {
   pressed: { opacity: 0.72 },
   loading: { flex: 1, justifyContent: 'center', alignItems: 'center' },
   content: { paddingHorizontal: 22, paddingTop: 4, paddingBottom: 28, gap: 14 },
+  likesRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
+  likesLink: {
+    flex: 1, minWidth: 148, minHeight: 62, borderRadius: 20, borderWidth: 1,
+    borderColor: colors.line, backgroundColor: colors.surface, paddingHorizontal: 10,
+    flexDirection: 'row', alignItems: 'center', gap: 6,
+  },
+  likesIcon: {
+    width: 32, height: 32, borderRadius: 16, backgroundColor: colors.accentSoft,
+    justifyContent: 'center', alignItems: 'center',
+  },
+  likesLabel: { color: colors.ink, fontSize: 14, fontWeight: '600', flex: 1 },
   scoreCard: {
     ...colors.cardShadow,
     backgroundColor: colors.surface,
